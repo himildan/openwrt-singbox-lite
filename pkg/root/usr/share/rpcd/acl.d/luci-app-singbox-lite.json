@@ -1,0 +1,44 @@
+{
+	"luci-app-singbox-lite": {
+		"description": "Grant UCI/ubus access for luci-app-singbox-lite",
+		"read": {
+			"uci": [
+				"singbox-lite"
+			],
+			"ubus": {
+				"singbox-lite": [
+					"status",
+					"nodes",
+					"log",
+					"task",
+					"manual_nodes",
+					"list_subs"
+				]
+			}
+		},
+		"write": {
+			"uci": [
+				"singbox-lite"
+			],
+			"ubus": {
+				"singbox-lite": [
+					"test",
+					"select",
+					"update_sub",
+					"update_core",
+					"update_geo",
+					"clear_log",
+					"set_log_disabled",
+					"delete_node", "clear_nodes",
+					"set_order",
+					"save_sub",
+					"delete_sub",
+					"add_manual",
+					"delete_manual",
+					"backup_data",
+					"restore_data"
+				]
+			}
+		}
+	}
+}

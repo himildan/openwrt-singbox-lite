@@ -1,0 +1,30 @@
+config main 'main'
+	option mode 'off'
+	option manual_node ''
+	option ipv6_support '1'
+	option domain_strategy ''
+	option tls_fragment '0'
+	option tls_insecure '0'
+	option auto_update '0'
+	option auto_update_days '1'
+	option log_disabled '0'
+
+config resource 'resource'
+	option core_dir '/etc/singbox-lite'
+	option geo_dir '/etc/singbox-lite/geo'
+	option update_proxy ''
+
+config rule
+	option name 'YouTube/Google'
+	option type 'geosite'
+	option value 'youtube google'
+	option outbound 'proxy'
+	option enabled '1'
+
+config dns_rule
+	option name 'YouTube/Google DNS'
+	option type 'geosite'
+	option value 'youtube google'
+	option server '8.8.8.8'
+	option via 'proxy'
+	option enabled '1'

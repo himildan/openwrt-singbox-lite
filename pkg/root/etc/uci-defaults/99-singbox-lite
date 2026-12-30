@@ -1,0 +1,91 @@
+#!/bin/sh
+chmod +x /etc/init.d/singbox-lite /usr/libexec/rpcd/singbox-lite \
+	/usr/share/singbox-lite/auto-update.sh
+# The package ships no /etc/config/singbox-lite or nodes.json files, so an
+# upgrade/reinstall can never overwrite user settings (v0.2.1 reset mode
+# to off on --force-reinstall despite conffiles). Create defaults only
+# when absent; existing files are left completely untouched.
+mkdir -p /etc/singbox-lite
+if [ ! -f /etc/config/singbox-lite ]; then
+	cat > /etc/config/singbox-lite <<'EOF_CONFIG'
+config main 'main'
+	option mode 'off'
+	option manual_node ''
+	option ipv6_support '1'
+	option domain_strategy ''
+	option tls_fragment '0'
+	option tls_insecure '0'
+	option auto_update '0'
+	option auto_update_days '1'
+	option log_disabled '0'
+
+config resource 'resource'
+	option core_dir '/etc/singbox-lite'
+	option geo_dir '/etc/singbox-lite/geo'
+	option update_proxy ''
+
+config rule
+	option name 'YouTube/Google'
+	option type 'geosite'
+	option value 'youtube google'
+	option outbound 'proxy'
+	option enabled '1'
+
+config dns_rule
+	option name 'YouTube/Google DNS'
+	option type 'geosite'
+	option value 'youtube google'
+	option server '8.8.8.8'
+	option via 'proxy'
+	option enabled '1'
+EOF_CONFIG
+fi
+[ -f /etc/singbox-lite/nodes.json ] || echo '[]' > /etc/singbox-lite/nodes.json
+# migrate v0.1.0 nodes from tmpfs to persistent storage
+mkdir -p /etc/singbox-lite
+chmod 700 /etc/singbox-lite
+if { [ ! -s /etc/singbox-lite/nodes.json ] || [ "$(cat /etc/singbox-lite/nodes.json 2>/dev/null)" = "[]" ]; } && [ -s /var/run/singbox-lite/nodes.json ]; then
+	cp /var/run/singbox-lite/nodes.json /etc/singbox-lite/nodes.json && rm -f /var/run/singbox-lite/nodes.json
+fi
+[ -f /etc/singbox-lite/nodes.json ] && chmod 600 /etc/singbox-lite/nodes.json
+[ -f /etc/config/singbox-lite ] && chmod 600 /etc/config/singbox-lite
+# daily auto-update check (script is a no-op unless auto-update is on)
+touch /etc/crontabs/root
+if ! grep -q 'singbox-lite/auto-update' /etc/crontabs/root; then
+	echo '17 4 * * * /usr/share/singbox-lite/auto-update.sh' >> /etc/crontabs/root
+	/etc/init.d/cron restart >/dev/null 2>&1
+fi
+# v0.1.0 had a third 'manual' mode; v0.1.1 folds it into auto + manual_node
+if [ "$(uci -q get singbox-lite.@main[0].mode)" = "manual" ]; then
+	uci set singbox-lite.@main[0].mode='auto'
+	uci commit singbox-lite
+fi
+case "$(uci -q get singbox-lite.@main[0].domain_strategy)" in
+	ipv4_only) uci set singbox-lite.@main[0].domain_strategy='prefer_ipv4'; uci commit singbox-lite ;;
+	ipv6_only) uci set singbox-lite.@main[0].domain_strategy='prefer_ipv6'; uci commit singbox-lite ;;
+esac
+
+# v0.2.1: unified auto-update switch (was per-subscription) + config_dir.
+# Any subscription that had auto_update on turns the unified switch on;
+# the old per-subscription options are then removed.
+if [ -z "$(uci -q get singbox-lite.@main[0].auto_update)" ]; then
+	if uci -q show singbox-lite 2>/dev/null | grep -q "@subscription\[[0-9]*\]\.auto_update='1'"; then
+		uci set singbox-lite.@main[0].auto_update='1'
+	else
+		uci set singbox-lite.@main[0].auto_update='0'
+	fi
+fi
+i=0
+while uci -q get "singbox-lite.@subscription[$i]" >/dev/null 2>&1; do
+	uci -q delete "singbox-lite.@subscription[$i].auto_update"
+	i=$((i+1))
+done
+[ -n "$(uci -q get singbox-lite.@main[0].auto_update_days)" ] || \
+	uci set singbox-lite.@main[0].auto_update_days='1'
+# v0.5.4: custom config_dir removed (fixed /etc/singbox-lite)
+uci -q delete singbox-lite.@resource[0].config_dir
+uci commit singbox-lite
+
+/etc/init.d/singbox-lite enable
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+exit 0

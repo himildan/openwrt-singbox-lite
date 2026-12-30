@@ -1,0 +1,177 @@
+// Parse proxy share links / subscription content into sing-box outbounds.
+import { urldecode, parse_query } from './common.uc';
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export function b64d(s) {
+	s = replace(s || '', /[^A-Za-z0-9+\/=_-]/g, '');
+	s = replace(replace(s, /-/g, '+'), /_/g, '/');
+	while (length(s) % 4) s += '=';
+	let out = '', buf = 0, bits = 0;
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (c == '=') break;
+		let v = index(B64, c);
+		if (v < 0) continue;
+		buf = (buf << 6) | v; bits += 6;
+		if (bits >= 8) { bits -= 8; out += chr((buf >> bits) & 0xff); }
+	}
+	return out;
+}
+
+function tls_opts(q, server) {
+	let tls = { enabled: true, server_name: q.sni || q.host || server };
+	if (q.allowInsecure == '1' || q.insecure == '1') tls.insecure = true;
+	if (q.fp) tls.utls = { enabled: true, fingerprint: q.fp };
+	if (q.alpn) tls.alpn = split(q.alpn, ',');
+	return tls;
+}
+
+function transport(q) {
+	if (q.type == 'ws') return { type: 'ws', path: q.path || '/', headers: q.host ? { Host: q.host } : null };
+	if (q.type == 'grpc') return { type: 'grpc', service_name: q.serviceName || '' };
+	if (q.type == 'httpupgrade') return { type: 'httpupgrade', path: q.path || '/', host: q.host || null };
+	return null;
+}
+
+function clean(o) {
+	for (let k in o) if (o[k] == null) delete o[k];
+	return o;
+}
+
+// Returns outbound object or null. tag is set by caller.
+export function parse_link(link) {
+	link = trim(link || '');
+	if (!link) return null;
+	let m = match(link, /^([a-z0-9]+):\/\/(.+)$/);
+	if (!m) return null;
+	let scheme = m[1], rest = m[2];
+
+	if (scheme == 'vmess') {
+		let j = null;
+		try { j = json(b64d(rest)); } catch (e) { return null; }
+		if (!j || !j.add) return null;
+		let o = { type: 'vmess', server: j.add, server_port: int(j.port),
+			uuid: j.id, security: j.scy || 'auto', alter_id: int(j.aid || 0),
+			_name: j.ps || j.add };
+		if (j.tls == 'tls') o.tls = tls_opts({ sni: j.sni, host: j.host, fp: j.fp, alpn: j.alpn }, j.add);
+		let tr = transport({ type: j.net, path: j.path, host: j.host, serviceName: j.path });
+		if (tr) o.transport = clean(tr);
+		return o;
+	}
+
+	let name = '';
+	let hash = index(rest, '#');
+	if (hash >= 0) { name = urldecode(substr(rest, hash + 1)); rest = substr(rest, 0, hash); }
+	let q = {};
+	let qi = index(rest, '?');
+	if (qi >= 0) { q = parse_query(substr(rest, qi + 1)); rest = substr(rest, 0, qi); }
+
+	if (scheme == 'ss') {
+		// ss://base64(method:password)@host:port or ss://method:password@host:port
+		let at = rindex(rest, '@');
+		if (at < 0) return null;
+		let userinfo = substr(rest, 0, at), hostport = substr(rest, at + 1);
+		if (!index(userinfo, ':') && index(userinfo, ':') != 0) userinfo = b64d(userinfo);
+		if (index(userinfo, ':') < 0) userinfo = b64d(userinfo);
+		let ci = index(userinfo, ':');
+		let hp = match(hostport, /^\[?([^\]]+)\]?:(\d+)$/);
+		if (ci < 0 || !hp) return null;
+		let o = { type: 'shadowsocks', server: hp[1], server_port: int(hp[2]),
+			method: urldecode(substr(userinfo, 0, ci)),
+			password: urldecode(substr(userinfo, ci + 1)), _name: name || hp[1] };
+		if (q.plugin) {
+			// plugin=v2ray-plugin;mode=websocket;host=..;path=..;tls
+			let semi = index(q.plugin, ';');
+			if (semi >= 0) {
+				o.plugin = substr(q.plugin, 0, semi);
+				o.plugin_opts = substr(q.plugin, semi + 1);
+			} else o.plugin = q.plugin;
+		}
+		return o;
+	}
+
+	let at = rindex(rest, '@');
+	if (at < 0) return null;
+	let userinfo = urldecode(substr(rest, 0, at));
+	let hp = match(substr(rest, at + 1), /^\[?([^\]]+)\]?:(\d+)$/);
+	if (!hp) return null;
+	let server = hp[1], port = int(hp[2]);
+
+	if (scheme == 'vless') {
+		let o = { type: 'vless', server, server_port: port, uuid: userinfo, _name: name || server };
+		if (q.flow) o.flow = q.flow;
+		if (q.security == 'tls' || q.security == 'reality') {
+			o.tls = tls_opts(q, server);
+			if (q.security == 'reality')
+				o.tls.reality = { enabled: true, public_key: q.pbk || '', short_id: q.sid || '' };
+		}
+		let tr = transport(q);
+		if (tr) o.transport = clean(tr);
+		if (q.packetEncoding) o.packet_encoding = q.packetEncoding;
+		return o;
+	}
+	if (scheme == 'trojan') {
+		let o = { type: 'trojan', server, server_port: port, password: userinfo,
+			tls: tls_opts(q, server), _name: name || server };
+		let tr = transport(q);
+		if (tr) o.transport = clean(tr);
+		return o;
+	}
+	if (scheme == 'hysteria2' || scheme == 'hy2') {
+		let o = { type: 'hysteria2', server, server_port: port, password: userinfo,
+			tls: tls_opts(q, server), _name: name || server };
+		if (q.obfs) { o.obfs = { type: q.obfs, password: q['obfs-password'] || '' }; }
+		return o;
+	}
+	if (scheme == 'tuic') {
+		let parts = split(userinfo, ':', 2);
+		return { type: 'tuic', server, server_port: port, uuid: parts[0],
+			password: parts[1] || '', tls: tls_opts(q, server),
+			congestion_control: q.congestion_control || 'bbr', _name: name || server };
+	}
+	return null;
+}
+
+// Parse subscription body (base64 blob, plain links, or sing-box JSON).
+const SKIP_TYPES = { direct: true, block: true, selector: true, urltest: true, dns: true };
+
+function outbounds_from_json(j) {
+	let list = [];
+	if (type(j) == 'array') list = j;
+	else if (type(j) == 'object')
+		list = [...(j.outbounds || []), ...(j.endpoints || [])];
+	let out = [];
+	for (let o in list) {
+		if (type(o) != 'object' || !o.type || SKIP_TYPES[o.type]) continue;
+		// Keep every node outbound as-is (same uuid, different
+		// server/path/SNI are distinct nodes); tag becomes the name.
+		o._name = o.tag || o.server || o.type;
+		push(out, o);
+	}
+	return out;
+}
+
+export function parse_subscription(body) {
+	body = body || '';
+	if (substr(body, 0, 3) == chr(0xef) + chr(0xbb) + chr(0xbf))
+		body = substr(body, 3);
+	body = trim(body);
+	if (!body) return [];
+	if (substr(body, 0, 1) == '{' || substr(body, 0, 1) == '[') {
+		try { return outbounds_from_json(json(body)); } catch (e) { return []; }
+	}
+	let text = body;
+	if (!match(body, /:\/\//)) {
+		text = trim(b64d(body));
+		// base64-wrapped sing-box JSON
+		if (substr(text, 0, 1) == '{' || substr(text, 0, 1) == '[') {
+			try { return outbounds_from_json(json(text)); } catch (e) { return []; }
+		}
+	}
+	let out = [];
+	for (let line in split(text, /\r?\n/)) {
+		let o = parse_link(line);
+		if (o) push(out, o);
+	}
+	return out;
+}

@@ -1,0 +1,153 @@
+#!/bin/sh /etc/rc.common
+# singbox-lite: custom sing-box transparent proxy (Google/YouTube etc.)
+START=99
+USE_PROCD=1
+PROG_DIR=/usr/share/singbox-lite
+RUN_DIR=/var/run/singbox-lite
+MARK=0x2027
+TABLE=202
+
+core_bin() {
+	local dir
+	dir=$(uci -q get singbox-lite.@resource[0].core_dir)
+	[ -n "$dir" ] || dir=/etc/singbox-lite
+	echo "$dir/sing-box"
+}
+
+lan_if() {
+	local dev
+	dev=$(uci -q get network.lan.device)
+	[ -n "$dev" ] || dev=$(uci -q get network.lan.ifname)
+	case "$dev" in
+		''|*[!A-Za-z0-9_.-]*) dev=br-lan ;;
+	esac
+	echo "$dev"
+}
+
+setup_nft() {
+	local lan
+	lan=$(lan_if)
+	ip rule del fwmark $MARK table $TABLE 2>/dev/null
+	ip -6 rule del fwmark $MARK table $TABLE 2>/dev/null
+	ip rule add fwmark $MARK table $TABLE || return 1
+	ip route add local default dev lo table $TABLE 2>/dev/null
+	ip -6 rule add fwmark $MARK table $TABLE || return 1
+	ip -6 route add local default dev lo table $TABLE 2>/dev/null
+	nft delete table inet singbox_lite 2>/dev/null
+	# LAN only: WAN traffic (SSH/OpenList) must never be intercepted.
+	# DNS is intercepted before the private-address bypass so clients using
+	# the router as DNS still get the per-rule DNS; unmatched DNS is sent
+	# back to dnsmasq (127.0.0.1:53, no detour) by sing-box -- dnsmasq's own
+	# upstream queries originate on the router, not the LAN, so no loop.
+	# TCP and UDP both use tproxy in the mangle/filter chain. NAT redirect
+	# is NOT used: recovering the original destination of redirected IPv6
+	# TCP is unreliable here and broke dual-stack LAN clients in v0.2.1.
+	nft -f - <<EOF
+table inet singbox_lite {
+	chain mangle_prerouting {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname != "$lan" return
+		socket transparent 1 meta mark set $MARK accept
+		meta l4proto { tcp, udp } th dport 53 tproxy to :7893 meta mark set $MARK accept
+		ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+		ip6 daddr { ::1/128, fe80::/10, fc00::/7, ff00::/8 } return
+		meta l4proto { tcp, udp } tproxy to :7893 meta mark set $MARK accept
+	}
+}
+EOF
+}
+
+teardown_nft() {
+	nft delete table inet singbox_lite 2>/dev/null
+	ip rule del fwmark $MARK table $TABLE 2>/dev/null
+	ip -6 rule del fwmark $MARK table $TABLE 2>/dev/null
+	# clean up old mark/table combos (v0.1.0 and the broken table 2027)
+	ip rule del fwmark 0x1 table 100 2>/dev/null
+	ip -6 rule del fwmark 0x1 table 100 2>/dev/null
+	ip rule del fwmark $MARK table 2027 2>/dev/null
+	ip -6 rule del fwmark $MARK table 2027 2>/dev/null
+}
+
+start_service() {
+	local mode token
+	mode=$(uci -q get singbox-lite.@main[0].mode)
+	[ "$mode" = "off" ] && return 0
+	[ -x "$(core_bin)" ] || { logger -t singbox-lite "core not found: $(core_bin)"; return 1; }
+	mkdir -p "$RUN_DIR"
+	# keep the core log bounded (tmpfs)
+	if [ -f /var/log/singbox-lite-core.log ] && \
+	   [ "$(wc -c < /var/log/singbox-lite-core.log)" -gt 262144 ]; then
+		: > /var/log/singbox-lite-core.log
+	fi
+	ucode "$PROG_DIR/main.uc" gen || { logger -t singbox-lite "config generation failed"; return 1; }
+	# Staged start: core first WITHOUT nft interception. The core loads
+	# from USB and urltest over many nodes can take ~25s+ before the clash
+	# API answers; intercepting LAN traffic during that window black-holes
+	# clients (DNS timeouts). The watcher below only installs nft after
+	# the API is up and a mixed-port probe passes.
+	teardown_nft
+	token=$(date +%s)-$$
+	echo "$token" > "$RUN_DIR/start-token"
+	procd_open_instance singbox-lite
+	procd_set_param command "$(core_bin)" run -c "$RUN_DIR/config.json" -D "$RUN_DIR"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param limits nofile="100000 100000"
+	procd_close_instance
+	# Watcher: wait for clash API (up to 90s), apply selector choice,
+	# probe DNS+TCP through mixed inbound (socks5h forces sing-box DNS),
+	# and only then install nft interception. Any failure: stop the core,
+	# never install nft, LAN stays direct (fail open). Token guards
+	# against acting on a newer instance.
+	( ok=0
+	  for i in $(seq 1 45); do
+		[ "$(cat "$RUN_DIR/start-token" 2>/dev/null)" = "$token" ] || exit 0
+		curl -fs --max-time 3 http://127.0.0.1:9090/version >/dev/null 2>&1 && { ok=1; break; }
+		sleep 2
+	  done
+	  if [ "$ok" = 1 ]; then
+		sel=$(cat "$RUN_DIR/selected" 2>/dev/null)
+		[ -n "$sel" ] || sel=auto
+		sel_json=$(printf '%s' "$sel" | sed 's/\\/\\\\/g; s/"/\\"/g')
+		curl -fs --max-time 3 -X PUT -H 'Content-Type: application/json' \
+			-d "{\"name\":\"$sel_json\"}" \
+			http://127.0.0.1:9090/proxies/proxy >/dev/null 2>&1
+		ok=0
+		for round in 1 2 3; do
+			[ "$(cat "$RUN_DIR/start-token" 2>/dev/null)" = "$token" ] || exit 0
+			if curl -fs --max-time 8 -x socks5h://127.0.0.1:7890 -o /dev/null \
+				http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || \
+			   curl -fs --max-time 8 -x socks5h://127.0.0.1:7890 -o /dev/null \
+				http://example.com/ 2>/dev/null; then
+				ok=1; break
+			fi
+			sleep 10
+		done
+	  fi
+	  [ "$(cat "$RUN_DIR/start-token" 2>/dev/null)" = "$token" ] || exit 0
+	  if [ "$ok" = 1 ] && setup_nft; then
+		logger -t singbox-lite "core ready, nft interception installed"
+		echo "[$(date '+%Y-%m-%d %H:%M:%S')] 内核就绪，透明代理已启用" >> /var/log/singbox-lite.log
+	  else
+		logger -t singbox-lite "core not ready/probe failed, not intercepting, stopping"
+		echo "[$(date '+%Y-%m-%d %H:%M:%S')] 内核未就绪或探活失败，未启用拦截并停止服务，LAN 保持直连" >> /var/log/singbox-lite.log
+		teardown_nft
+		rm -f "$RUN_DIR/start-token"
+		/etc/init.d/singbox-lite stop >/dev/null 2>&1
+	  fi ) &
+}
+
+stop_service() {
+	rm -f "$RUN_DIR/start-token"
+	teardown_nft
+}
+
+service_triggers() {
+	procd_add_reload_trigger singbox-lite
+}
+
+reload_service() {
+	stop
+	start
+}

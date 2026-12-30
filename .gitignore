@@ -1,0 +1,13 @@
+# OpenWrt SDK 与构建产物
+openwrt-sdk-*/
+sdk.tar.zst
+*.apk
+
+# 本地备份与个人文件
+pkg-*-backup-*/
+requirements-*.txt
+
+# 编辑器/系统杂项
+.DS_Store
+*~
+*.swp

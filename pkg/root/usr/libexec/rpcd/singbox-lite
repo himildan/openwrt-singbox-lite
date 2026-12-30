@@ -1,0 +1,299 @@
+#!/bin/sh
+# rpcd plugin for luci-app-singbox-lite
+. /usr/share/libubox/jshn.sh
+PROG_DIR=/usr/share/singbox-lite
+RUN_DIR=/var/run/singbox-lite
+DEFAULT_CONFIG_DIR=/etc/singbox-lite
+LEGACY_NODES_FILE=$RUN_DIR/nodes.json
+API=http://127.0.0.1:9090
+
+core_dir() { d=$(uci -q get singbox-lite.@resource[0].core_dir); echo "${d:-/etc/singbox-lite}"; }
+geo_dir() { d=$(uci -q get singbox-lite.@resource[0].geo_dir); echo "${d:-/etc/singbox-lite/geo}"; }
+mode() { uci -q get singbox-lite.@main[0].mode; }
+restart_if_enabled() {
+	[ "$(mode)" = "off" ] || /etc/init.d/singbox-lite restart >/dev/null 2>&1
+}
+config_dir() { echo "$DEFAULT_CONFIG_DIR"; }
+nodes_file() {
+	nf="$(config_dir)/nodes.json"
+	if [ -s "$nf" ]; then echo "$nf"
+	elif [ -s "$DEFAULT_CONFIG_DIR/nodes.json" ]; then echo "$DEFAULT_CONFIG_DIR/nodes.json"
+	else echo "$LEGACY_NODES_FILE"; fi
+}
+
+# Latency test with a throwaway one-node core instance, so it also works
+# while the service is off and never disturbs the running selector.
+urlencode() {
+	# no od(1) on the router; percent-encode byte-wise via ucode
+	ucode -e 'let s=ARGV[0],o=""; for (let i=0;i<length(s);i++){ let c=substr(s,i,1); o+=match(c,/[A-Za-z0-9_.-]/)?c:sprintf("%%%02X",ord(c)); } print(o);' "$1"
+}
+
+now_ms() { ucode -e 'let c=clock(); print(c[0]*1000+int(c[1]/1000000));'; }
+
+test_one() {
+	tag="$1"
+	# TCP-connect ping to the node server (PassWall-style): fast and
+	# low-overhead; URLTest still does real proxied requests.
+	sp=$(SBL_NODES="$(nodes_file)" ucode -e '
+		import { readfile } from "fs";
+		let nodes = json(readfile(getenv("SBL_NODES")) || "[]");
+		for (let n in nodes) if (n.tag == ARGV[0])
+			print(n.server + " " + n.server_port);' "$tag" 2>/dev/null)
+	if [ -n "$sp" ]; then
+		set -- $sp
+		t0=$(now_ms)
+		if nc -w 3 "$1" "$2" </dev/null >/dev/null 2>&1; then
+			t1=$(now_ms); echo $((t1 - t0)); return
+		fi
+	fi
+	# Warm test via the running core's delay API (same basis as URLTest);
+	# falls through to the cold one-node instance when the core is off.
+	if pidof sing-box >/dev/null 2>&1; then
+		resp=$(curl -fs --max-time 6 "$API/proxies/$(urlencode "$tag")/delay?url=http://www.gstatic.com/generate_204&timeout=5000" 2>/dev/null)
+		delay=$(printf '%s' "$resp" | sed -n 's/.*"delay"[ ]*:[ ]*\([0-9]*\).*/\1/p')
+		if [ -n "$delay" ]; then echo "$delay"; return; fi
+	fi
+	lock=/tmp/sbl-test.lock
+	n=0
+	while ! mkdir "$lock" 2>/dev/null; do
+		n=$((n+1)); [ $n -gt 15 ] && { echo -1; return; }
+		sleep 1
+	done
+	port=$((19090 + $$ % 500))
+	cfg=/tmp/sbl-test-$$.json
+	tlog=/tmp/sbl-test-$$.log
+	delay=-1
+	if ucode "$PROG_DIR/main.uc" test-config "$tag" "$port" "$cfg" 2>/dev/null; then
+		"$(core_dir)/sing-box" run -c "$cfg" -D /tmp >"$tlog" 2>&1 &
+		pid=$!
+		sleep 1
+		if kill -0 "$pid" 2>/dev/null; then
+			secs=$(curl -s -o /dev/null -w '%{time_total}' --max-time 8 \
+				--socks5-hostname "127.0.0.1:$port" \
+				https://www.gstatic.com/generate_204 2>/dev/null)
+			[ $? -eq 0 ] && delay=$(awk -v s="$secs" 'BEGIN { printf "%d", s * 1000 }')
+		fi
+		kill "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	fi
+	rm -f "$cfg" "$tlog"
+	rmdir "$lock" 2>/dev/null
+	echo "$delay"
+}
+
+case "$1" in
+list)
+	echo '{"status":{},"nodes":{},"test":{"tag":"str"},"update_sub":{},"update_core":{},"update_geo":{},"log":{},"clear_log":{},"task":{"name":"str"},"set_log_disabled":{"disabled":"str"},"select":{"name":"str"},"manual_nodes":{},"delete_node":{"tag":"str"},"clear_nodes":{},"set_order":{"order":"str"},"list_subs":{},"save_sub":{"section":"str","name":"str","url":"str","whitelist":"str"},"delete_sub":{"section":"str"},"add_manual":{"link":"str"},"delete_manual":{"section":"str","index":"str"},"backup_data":{},"restore_data":{"data":"str"}}'
+	;;
+call)
+	case "$2" in
+	status)
+		running=0; pid=""
+		pid=$(pidof sing-box | awk '{print $1}')
+		[ -n "$pid" ] && running=1
+		api_ok=0
+		transparent=0
+		[ "$running" = 1 ] && nft list tables inet 2>/dev/null | grep -q singbox_lite && transparent=1
+		ver=""; [ -f "$(core_dir)/version" ] && ver=$(cat "$(core_dir)/version")
+		[ -z "$ver" ] && [ -x "$(core_dir)/sing-box" ] && ver=$("$(core_dir)/sing-box" version 2>/dev/null | head -1 | awk '{print $3}')
+		geover=""; [ -f "$(geo_dir)/version" ] && geover=$(cat "$(geo_dir)/version")
+		current=""
+		if [ "$running" = 1 ]; then
+			current=$(ucode -e '
+				import { popen } from "fs";
+				function get(u) {
+					let p = popen("curl -fs --max-time 3 " + u + " 2>/dev/null");
+					let o = p.read("all") || ""; p.close();
+					try { return json(o).now || ""; } catch (e) { return ""; }
+				}
+				let c = get("http://127.0.0.1:9090/proxies/proxy");
+				if (c == "auto") c = get("http://127.0.0.1:9090/proxies/auto");
+				print(c);' 2>/dev/null)
+			[ -n "$current" ] && api_ok=1
+		fi
+		json_init
+		json_add_boolean running "$running"
+		json_add_boolean api_ok "$api_ok"
+		json_add_boolean transparent "$transparent"
+		json_add_string pid "$pid"
+		json_add_string core_version "$ver"
+		json_add_string geo_version "$geover"
+		json_add_string current_node "$current"
+		json_dump
+		;;
+	list_subs)
+		ucode "$PROG_DIR/main.uc" list-subs 2>/dev/null || echo '{"subs":[]}'
+		;;
+	save_sub)
+		read input; json_load "$input" 2>/dev/null
+		json_get_var section section; json_get_var name name
+		json_get_var url url; json_get_var whitelist whitelist
+		ucode "$PROG_DIR/main.uc" save-sub "$section" "$name" "$url" "$whitelist" && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	delete_sub)
+		read input; json_load "$input" 2>/dev/null; json_get_var section section
+		ucode "$PROG_DIR/main.uc" delete-sub "$section" && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	add_manual)
+		read input; json_load "$input" 2>/dev/null; json_get_var link link
+		printf '%s' "$link" | ucode "$PROG_DIR/main.uc" add-manual && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	delete_manual)
+		read input; json_load "$input" 2>/dev/null
+		json_get_var section section; json_get_var index index
+		ucode "$PROG_DIR/main.uc" delete-manual "$section" "$index" && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	clear_nodes)
+		ucode "$PROG_DIR/main.uc" clear-nodes && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	delete_node)
+		read input; json_load "$input" 2>/dev/null; json_get_var tag tag
+		if [ -n "$tag" ] && ucode "$PROG_DIR/main.uc" delete-node "$tag"; then
+			ucode "$PROG_DIR/main.uc" gen >/dev/null 2>&1; restart_if_enabled
+			echo '{"ok":true}'
+		else echo '{"ok":false}'; fi
+		;;
+	set_order)
+		read input; json_load "$input" 2>/dev/null; json_get_var order order
+		printf '%s' "$order" | ucode "$PROG_DIR/main.uc" set-order && echo '{"ok":true}' || echo '{"ok":false}'
+		;;
+	manual_nodes)
+		ucode "$PROG_DIR/main.uc" manual-nodes 2>/dev/null || echo '{"manual":[]}'
+		;;
+	nodes)
+		# return trimmed node list (no credentials)
+		nf=$(nodes_file)
+		if [ -f "$nf" ]; then
+			SBL_NODES="$nf" ucode -e '
+				import { readfile } from "fs";
+				let nodes = json(readfile(getenv("SBL_NODES")) || "[]");
+				let out = map(nodes, n => ({ tag: n.tag, name: n._name, type: n.type,
+					server: n.server, port: n.server_port, source: n._source }));
+				print(sprintf("%J", { nodes: out }));'
+		else
+			echo '{"nodes":[]}'
+		fi
+		;;
+	test)
+		read input
+		json_load "$input" 2>/dev/null
+		json_get_var tag tag
+		if [ -n "$tag" ]; then
+			delay=$(test_one "$tag")
+			json_init; json_add_string tag "$tag"; json_add_int delay "$delay"
+			json_dump
+		else
+			# batch test, max 30, sequential to limit concurrency
+			nf=$(nodes_file)
+			SBL_NODES="$nf" ucode -e '
+				import { readfile } from "fs";
+				let nodes = json(readfile(getenv("SBL_NODES")) || "[]");
+				print(join("\n", map(nodes, n => n.tag)));' > /tmp/sbl-tags.txt
+			json_init; json_add_array results
+			n=0
+			while IFS= read -r t; do
+				n=$((n+1)); [ $n -gt 30 ] && break
+				delay=$(test_one "$t")
+				json_add_object; json_add_string tag "$t"; json_add_int delay "$delay"
+				json_close_object
+			done < /tmp/sbl-tags.txt
+			json_close_array; json_dump
+		fi
+		;;
+	select)
+		read input
+		json_load "$input" 2>/dev/null
+		json_get_var name name
+		name_json=$(printf '%s' "$name" | sed 's/\\/\\\\/g; s/"/\\"/g')
+		if curl -fs --max-time 3 -X PUT -H 'Content-Type: application/json' \
+			-d "{\"name\":\"$name_json\"}" "$API/proxies/proxy" >/dev/null 2>&1; then
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	update_sub)
+		if ucode "$PROG_DIR/main.uc" update-sub && ucode "$PROG_DIR/main.uc" gen; then
+			mkdir -p "$(config_dir)" && date +%s > "$(config_dir)/last-auto-update"
+			restart_if_enabled
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	update_core)
+		( ucode "$PROG_DIR/main.uc" update-core && restart_if_enabled ) >/dev/null 2>&1 &
+		echo '{"ok":true,"started":true}'
+		;;
+	update_geo)
+		# async like update_core; UI polls the task method for the result
+		# (done / latest / failed), main.uc writes the task state file
+		( ucode "$PROG_DIR/main.uc" update-geo && ucode "$PROG_DIR/main.uc" gen && restart_if_enabled ) >/dev/null 2>&1 &
+		echo '{"ok":true,"started":true}'
+		;;
+	task)
+		read input
+		json_load "$input" 2>/dev/null
+		json_get_var name name
+		case "$name" in
+			core|geo)
+				if [ -f "$RUN_DIR/task-$name.json" ]; then
+					cat "$RUN_DIR/task-$name.json"
+				else
+					echo '{"state":"idle"}'
+				fi
+				;;
+			*) echo '{"state":"idle"}' ;;
+		esac
+		;;
+	set_log_disabled)
+		read input
+		json_load "$input" 2>/dev/null
+		json_get_var disabled disabled
+		[ "$disabled" = "1" ] || disabled=0
+		uci set "singbox-lite.@main[0].log_disabled=$disabled" && uci commit singbox-lite
+		# regenerate (core log level) and restart so it takes effect now
+		ucode "$PROG_DIR/main.uc" gen >/dev/null 2>&1
+		restart_if_enabled
+		echo '{"ok":true}'
+		;;
+	backup_data)
+		# base64 so nested JSON survives rpcd/jshn untouched
+		data=$(ucode "$PROG_DIR/main.uc" backup-b64 2>/dev/null)
+		if [ -n "$data" ]; then
+			json_init; json_add_string data "$data"; json_dump
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	restore_data)
+		read input
+		json_load "$input" 2>/dev/null
+		json_get_var data data
+		if printf '%s' "$data" | ucode "$PROG_DIR/main.uc" restore-b64 >/dev/null 2>&1; then
+			ucode "$PROG_DIR/main.uc" gen >/dev/null 2>&1
+			restart_if_enabled
+			echo '{"ok":true}'
+		else
+			echo '{"ok":false}'
+		fi
+		;;
+	clear_log)
+		: > /var/log/singbox-lite.log 2>/dev/null
+		: > /var/log/singbox-lite-core.log 2>/dev/null
+		echo '{"ok":true}'
+		;;
+	log)
+		if [ "$(uci -q get singbox-lite.@main[0].log_disabled)" = "1" ]; then
+			echo '{"log":"","disabled":true}'
+			exit 0
+		fi
+		json_init
+		json_add_string log "$(tail -150 /var/log/singbox-lite.log 2>/dev/null)
+--- sing-box ---
+$(tail -100 /var/log/singbox-lite-core.log 2>/dev/null)"
+		json_dump
+		;;
+	esac
+	;;
+esac
