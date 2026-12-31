@@ -90,9 +90,26 @@ function run_task(name, fn) {
 	return ok;
 }
 
-function fetch(url, proxy_prefix) {
-	let full = (proxy_prefix || '') + url;
-	let r = sh(sprintf("curl -fsSL --max-time 30 -A 'sing-box/1.14.11' %s", shell_quote(full)));
+// Mirror prefixes only proxy GitHub URLs; jsdelivr etc. go direct.
+function apply_prefix(url, prefix) {
+	if (!prefix) return url;
+	if (match(url, /^https:\/\/(api\.)?github\.com\//) ||
+	    match(url, /^https:\/\/raw\.githubusercontent\.com\//))
+		return prefix + url;
+	return url;
+}
+
+function fetch(url, proxy_prefix, timeout) {
+	let full = apply_prefix(url, proxy_prefix);
+	let r = sh(sprintf("curl -fsSL --max-time %d -A 'sing-box/1.14.11' %s", timeout || 30, shell_quote(full)));
+	return (r.rc == 0 && length(r.out)) ? r.out : null;
+}
+
+// Retry through the running core (mixed inbound); exit = selected
+// node/auto pool. Fails fast when the service is not running.
+function fetch_via_proxy(url, timeout) {
+	let r = sh(sprintf("curl -fsSL --max-time %d -A 'sing-box/1.14.11' -x socks5h://127.0.0.1:7890 %s",
+		timeout || 15, shell_quote(url)));
 	return (r.rc == 0 && length(r.out)) ? r.out : null;
 }
 
@@ -100,6 +117,15 @@ function get_resource(u) {
 	let res = {};
 	u.foreach(CONF, 'resource', s => { res = s; });
 	return res;
+}
+
+// Mirror prefix for core/geo downloads: preset or custom, '' = direct.
+function update_prefix(res) {
+	if (res.update_proxy_mode == 'ghproxy') return 'https://ghproxy.net/';
+	if (res.update_proxy_mode == 'ghproxy2') return 'https://gh-proxy.com/';
+	if (res.update_proxy_mode == 'custom') return res.update_proxy || '';
+	// Legacy: a filled custom field without a mode still applies.
+	return res.update_proxy || '';
 }
 
 function core_path(res) {
@@ -243,7 +269,16 @@ function update_subscriptions() {
 		if (!s.url) continue;
 		configured++;
 		let label = s.name || '未命名订阅';
-		let body = fetch(s.url, '');
+		let body = fetch(s.url, '', 10);
+		if (!body) {
+			// Direct fetch failed: retry through the running core
+			// (mixed inbound), exit = selected node/auto pool.
+			let via = fetch_via_proxy(s.url, 15);
+			if (via) {
+				body = via;
+				log('订阅直连失败，经代理更新成功: ' + label);
+			}
+		}
 		if (!body) { log('订阅拉取失败，保留该订阅旧节点: ' + label); keep_old(label); continue; }
 		let nodes = parse_subscription(body);
 		if (!length(nodes)) { log('订阅解析为空，保留该订阅旧节点: ' + label); keep_old(label); continue; }
@@ -298,8 +333,13 @@ function update_subscriptions() {
 function download_file(url, path, prefix) {
 	let tmp = path + '.new.' + pid_suffix();
 	let r = sh(sprintf('wget -q --timeout=60 -O %s %s && test -s %s && mv %s %s',
-		shell_quote(tmp), shell_quote((prefix || '') + url),
+		shell_quote(tmp), shell_quote(apply_prefix(url, prefix)),
 		shell_quote(tmp), shell_quote(tmp), shell_quote(path)));
+	if (r.rc == 0) return true;
+	r = sh(sprintf('curl -fsSL --max-time 60 -x socks5h://127.0.0.1:7890 -o %s %s && test -s %s && mv %s %s',
+		shell_quote(tmp), shell_quote(url),
+		shell_quote(tmp), shell_quote(tmp), shell_quote(path)));
+	if (r.rc == 0) log('直连下载失败，经代理成功: ' + url);
 	return r.rc == 0;
 }
 
@@ -308,7 +348,12 @@ function download_file(url, path, prefix) {
 function download_file_changed(url, path, prefix) {
 	let tmp = path + '.new.' + pid_suffix();
 	let r = sh(sprintf('wget -q --timeout=60 -O %s %s && test -s %s',
-		shell_quote(tmp), shell_quote((prefix || '') + url), shell_quote(tmp)));
+		shell_quote(tmp), shell_quote(apply_prefix(url, prefix)), shell_quote(tmp)));
+	if (r.rc != 0) {
+		r = sh(sprintf('curl -fsSL --max-time 60 -x socks5h://127.0.0.1:7890 -o %s %s && test -s %s',
+			shell_quote(tmp), shell_quote(url), shell_quote(tmp)));
+		if (r.rc == 0) log('直连下载失败，经代理成功: ' + url);
+	}
 	if (r.rc != 0) { sh('rm -f ' + shell_quote(tmp)); return -1; }
 	if (sh(sprintf('cmp -s %s %s', shell_quote(tmp), shell_quote(path))).rc == 0) {
 		sh('rm -f ' + shell_quote(tmp));
@@ -350,7 +395,7 @@ function ensure_geo(u, res) {
 		for (let g in need[kind]) {
 			let path = dir + '/' + kind + '-' + g + '.srs';
 			if (sh('test -s ' + shell_quote(path)).rc == 0) continue;
-			if (!download_file(geo_url(kind, g), path, res.update_proxy || '')) {
+			if (!download_file(geo_url(kind, g), path, update_prefix(res))) {
 				log(kind + ' 缺失且下载失败: ' + g);
 				return false;
 			}
@@ -363,11 +408,10 @@ function ensure_geo(u, res) {
 function update_geo() {
 	let u = uci(), res = get_resource(u);
 	let dir = res.geo_dir || '/etc/singbox-lite/geo';
-	let prefix = res.update_proxy || '';
+	let prefix = update_prefix(res);
 	sh('mkdir -p ' + shell_quote(dir));
 	let ok = true, changed = 0;
 	let need = needed_geo(u);
-	need.geoip['cn'] = true;
 	for (let kind in ['geosite', 'geoip']) {
 		for (let g in need[kind]) {
 			let rc = download_file_changed(geo_url(kind, g),
@@ -417,6 +461,14 @@ function resolve_ua(mode, custom, fallback) {
 function dns_server(spec, detour, ua) {
 	// spec: 8.8.8.8 | host:port | https://host/path | tls://host | quic://host
 	spec = replace(spec, /^(udp|dns):\/\//, '');
+	// UDP DNS (plain or QUIC) cannot ride TCP-transport nodes (vless-ws
+	// etc.): via proxy it silently times out and kills all resolution.
+	// Convert to DoT over TCP through the same detour.
+	if (detour && detour != 'direct' &&
+	    !match(spec, /^https:\/\//) && !match(spec, /^tls:\/\//)) {
+		log('DNS 经代理不支持 UDP，已转 tls://8.8.8.8: ' + spec);
+		spec = 'tls://8.8.8.8';
+	}
 	let m = match(spec, /^https:\/\/([^\/]+)(\/.*)?$/);
 	if (m) {
 		let hp = split_host_port(m[1]);
@@ -482,6 +534,29 @@ function apply_tls_opts(o, main) {
 	return o;
 }
 
+// Rule outbound: 'direct' | 'proxy' (auto pool) | 'node:<tag>' pinned.
+// A pinned node that disappeared falls back to the auto pool.
+function resolve_outbound(v, tags) {
+	if (v == 'direct') return 'direct';
+	if (v && substr(v, 0, 5) == 'node:') {
+		let t = substr(v, 5);
+		if (t in tags) return t;
+		log('指定节点不存在，回落自动池: ' + t);
+	}
+	return 'proxy';
+}
+
+// First WAN nameserver from netifd resolv file, null if none.
+function wan_dns() {
+	let content = readfile('/tmp/resolv.conf.d/resolv.conf.auto');
+	if (!content) return null;
+	for (let line in split(content, '\n')) {
+		let m = match(trim(line), /^nameserver[ \t]+([^ \t]+)/);
+		if (m && m[1] != '127.0.0.1' && m[1] != '::1') return m[1];
+	}
+	return null;
+}
+
 function generate() {
 	let u = uci();
 	let main = get_main(u);
@@ -543,16 +618,45 @@ function generate() {
 	// Default DNS is a direct public resolver (no detour): returning
 	// unmatched queries to dnsmasq added a hop that timed out under load.
 	// dnsmasq (local-dns) is kept only for LAN names (my.router etc.).
+	// Default DNS for unmatched queries: domestic resolver by default
+	// (unmatched = direct traffic), user-configurable incl. WAN DNS.
+	let def_spec = main.default_dns || '223.5.5.5';
+	if (def_spec == 'custom') def_spec = trim(main.default_dns_custom || '') || '223.5.5.5';
+	if (def_spec == 'wan') {
+		def_spec = wan_dns();
+		if (!def_spec) { def_spec = '223.5.5.5'; log('WAN DNS 读取失败，默认 DNS 回落 223.5.5.5'); }
+	}
+	let def_srv = dns_server(def_spec, resolve_outbound((!main.default_dns_via || main.default_dns_via == 'follow') ? (main.mode == 'global' ? 'proxy' : 'direct') : main.default_dns_via, tags), UA_PRESETS.chrome);
+	def_srv.tag = 'direct-dns';
+	// dnsmasq local address records (ad-block domains, my.router...)
+	// must resolve via dnsmasq, else hijacked DNS bypasses them.
+	let local_suffixes = ['router', 'lan', 'local', 'home.arpa'];
+	try {
+		u.load('dhcp');
+		u.foreach('dhcp', 'dnsmasq', sec => {
+			let addrs = sec.address;
+			if (type(addrs) == 'string') addrs = [addrs];
+			for (let a in (addrs || [])) {
+				let parts = split(a, '/');
+				for (let i = 1; i < length(parts) - 1; i++)
+					if (parts[i] && !(parts[i] in local_suffixes))
+						push(local_suffixes, parts[i]);
+			}
+		});
+	} catch (e) {}
 	let dns_rules = [
-		{ domain_suffix: ['router', 'lan', 'local', 'home.arpa'], server: 'local-dns' },
+		{ domain_suffix: local_suffixes, server: 'local-dns' },
 	], dns_servers = [
 		{ type: 'udp', tag: 'local-dns', server: '127.0.0.1', server_port: 53 },
-		{ type: 'udp', tag: 'direct-dns', server: '223.5.5.5', server_port: 53 },
+		// Bootstrap: resolves node/DoH hostnames direct, never via proxy
+		// (cold start would deadlock waiting on itself).
+		{ type: 'udp', tag: 'bootstrap-dns', server: '223.5.5.5', server_port: 53 },
+		def_srv,
 	];
 	let need_sets = {};   // 'geosite-google' -> { kind, name }
 	for (let r in sections(u, 'rule')) {
 		if (r.enabled == '0') continue;
-		let ob = r.outbound == 'direct' ? 'direct' : 'proxy';
+		let ob = resolve_outbound(r.outbound, tags);
 		if (r.type == 'suffix') {
 			push(route_rules, { domain_suffix: suffix_list(r.value), outbound: ob });
 		} else {
@@ -569,7 +673,7 @@ function generate() {
 	for (let d in sections(u, 'dns_rule')) {
 		if (d.enabled == '0' || !d.server) continue;
 		let tag = 'dns-' + (dns_idx++);
-		let srv = dns_server(trim(d.server), d.via == 'direct' ? 'direct' : 'proxy', resolve_ua(d.ua_mode, d.user_agent, UA_PRESETS.chrome));
+		let srv = dns_server(trim(d.server), resolve_outbound(d.via, tags), resolve_ua(d.ua_mode, d.user_agent, UA_PRESETS.chrome));
 		srv.tag = tag;
 		push(dns_servers, srv);
 		if (d.type == 'suffix') {
@@ -634,7 +738,7 @@ function generate() {
 			rule_set: rule_sets,
 			final: main.mode == 'global' ? 'proxy' : 'direct',
 			auto_detect_interface: true,
-			default_domain_resolver: 'direct-dns',
+			default_domain_resolver: 'bootstrap-dns',
 		},
 		experimental: {
 			// cache.db lives in RUN_DIR (/var/run, tmpfs): frequent
@@ -688,36 +792,83 @@ function write_test_config(tag, port, path) {
 	return true;
 }
 
+
+// OpenWrt arch -> sing-box release asset arch (musl builds only).
+function detect_core_arch() {
+	let rel = readfile('/etc/openwrt_release') || '';
+	let m = match(rel, /DISTRIB_ARCH='([^']+)'/);
+	let arch = m ? m[1] : '';
+	if (index(arch, 'aarch64') == 0) return 'arm64-musl';
+	if (index(arch, 'x86_64') == 0) return 'amd64-musl';
+	if (index(arch, 'riscv64') == 0) return 'riscv64-musl';
+	if (index(arch, 'loongarch64') == 0) return 'loong64-musl';
+	if (match(arch, /^arm_cortex-a(7|9|15)/)) return 'armv7-musl';
+	if (match(arch, /^arm_cortex-a(5|8)/)) return 'armv6-musl';
+	if (index(arch, 'arm_arm926') == 0) return 'armv5-musl';
+	if (index(arch, 'mipsel') == 0)
+		return index(arch, 'softfloat') >= 0 ? 'mipsle-softfloat-musl' : 'mipsle-musl';
+	if (index(arch, 'mips64el') == 0) return 'mips64le-musl';
+	if (index(arch, 'mips64') == 0) return 'mips64-musl';
+	if (index(arch, 'mips') == 0)
+		return index(arch, 'softfloat') >= 0 ? 'mips-softfloat-musl' : 'mips-musl';
+	return null;
+}
+
 // ---- core update (keeps the previous binary for rollback) ----
 function update_core() {
 	let u = uci(), res = get_resource(u);
 	let dir = res.core_dir || '/etc/singbox-lite';
-	let prefix = res.update_proxy || '';
+	let prefix = update_prefix(res);
 	sh('mkdir -p ' + shell_quote(dir));
 	let api = fetch('https://api.github.com/repos/SagerNet/sing-box/releases/latest', '');
+	if (!api && prefix)
+		api = fetch('https://api.github.com/repos/SagerNet/sing-box/releases/latest', prefix);
+	if (!api)
+		api = fetch_via_proxy('https://api.github.com/repos/SagerNet/sing-box/releases/latest', 15);
 	if (!api) { log('内核更新: 查询版本失败'); return false; }
 	let rel = null;
 	try { rel = json(api); } catch (e) {}
 	if (!rel || !rel.tag_name) { log('内核更新: 版本解析失败'); return false; }
 	let ver = replace(rel.tag_name, /^v/, '');
 	let cur = trim(readfile(dir + '/version') || '');
-	if (cur == ver && sh('test -x ' + shell_quote(dir + '/sing-box')).rc == 0) {
+	// Reuse the arch that already produced a working binary; only
+	// re-detect when there is no record or the current binary fails.
+	let arch = res.core_arch || null;
+	let core_ok = sh(shell_quote(dir + '/sing-box') + ' version >/dev/null 2>&1').rc == 0;
+	if (!arch || !core_ok) {
+		arch = detect_core_arch();
+		if (!arch) { log('内核更新: 无法识别设备架构'); return false; }
+		log('识别设备架构: ' + arch);
+	}
+	if (cur == ver && core_ok) {
 		log('内核已是最新版本 ' + ver);
 		task_state = 'latest';
 		return true;
 	}
-	let url = sprintf('https://github.com/SagerNet/sing-box/releases/download/v%s/sing-box-%s-linux-arm64-musl.tar.gz', ver, ver);
-	log('下载 sing-box ' + ver);
+	let asset = sprintf('sing-box-%s-linux-%s.tar.gz', ver, arch);
+	let url = null;
+	for (let a in (rel.assets || []))
+		if (a.name == asset) url = a.browser_download_url;
+	if (!url) { log('内核更新: 发布中无 ' + asset); return false; }
+	log('下载 sing-box ' + ver + ' (' + arch + ')');
 	let tarball = '/tmp/sing-box-' + pid_suffix() + '.tar.gz';
 	let r = sh(sprintf('curl -fsSL --max-time 600 -o %s %s',
-		shell_quote(tarball), shell_quote(prefix + url)));
-	if (r.rc != 0) { log('内核下载失败，保留旧内核'); return false; }
+		shell_quote(tarball), shell_quote(apply_prefix(url, prefix))));
+	if (r.rc != 0) {
+		log('内核直连下载失败，经代理重试');
+		r = sh(sprintf('curl -fsSL --max-time 600 -x socks5h://127.0.0.1:7890 -o %s %s',
+			shell_quote(tarball), shell_quote(url)));
+	}
+	if (r.rc != 0) { sh('rm -f ' + shell_quote(tarball)); log('内核下载失败，保留旧内核'); return false; }
 	r = sh_err(sprintf('tar -xzf %s -C /tmp && cp %s %s && chmod +x %s && %s version',
 		shell_quote(tarball),
-		shell_quote(sprintf('/tmp/sing-box-%s-linux-arm64-musl/sing-box', ver)),
+		shell_quote(sprintf('/tmp/sing-box-%s-linux-%s/sing-box', ver, arch)),
 		shell_quote(dir + '/sing-box.new.' + pid_suffix()),
 		shell_quote(dir + '/sing-box.new.' + pid_suffix()),
 		shell_quote(dir + '/sing-box.new.' + pid_suffix())));
+	// Clean tmpfs: tarball + extracted dir must not linger on 512MB RAM.
+	sh(sprintf('rm -rf %s %s', shell_quote(tarball),
+		shell_quote(sprintf('/tmp/sing-box-%s-linux-%s', ver, arch))));
 	if (r.rc != 0 || index(r.out, ver) < 0) { log('内核解压/校验失败，保留旧内核'); return false; }
 	sh(sprintf('test -x %s && cp -a %s %s',
 		shell_quote(dir + '/sing-box'), shell_quote(dir + '/sing-box'),
@@ -732,6 +883,10 @@ function update_core() {
 		return false;
 	}
 	writefile(dir + '/version', ver);
+	// Remember the proven arch so later updates skip detection.
+	let u2 = uci();
+	u2.set(CONF, 'resource', 'core_arch', arch);
+	u2.commit(CONF);
 	log('内核已更新到 ' + ver);
 	return true;
 }

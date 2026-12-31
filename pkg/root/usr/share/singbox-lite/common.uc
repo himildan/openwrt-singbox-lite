@@ -92,7 +92,7 @@ export function b64decode(s) {
 
 export function urldecode(s) {
 	if (!s) return '';
-	return replace(replace(s, /\+/g, ' '), /%([0-9a-fA-F]{2})/g, (m, h) => chr(int('0x' + h)));
+	return replace(replace(s, /\+/g, ' '), /%([0-9a-fA-F]{2})/g, (m, h) => chr(int(h, 16)));
 }
 
 export function parse_query(qs) {

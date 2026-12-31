@@ -151,6 +151,166 @@ function outbounds_from_json(j) {
 	return out;
 }
 
+// ---- Clash/mihomo YAML subscriptions ----
+function yaml_scalar(v) {
+	v = trim(v || '');
+	if ((substr(v,0,1) == '"' && substr(v,length(v)-1,1) == '"') ||
+	    (substr(v,0,1) == "'" && substr(v,length(v)-1,1) == "'"))
+		v = substr(v, 1, length(v) - 2);
+	return v;
+}
+function split_top(s, sep) {
+	let out = [], cur = '', depth = 0, quote = '';
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+		if (quote) { cur += c; if (c == quote) quote = ''; continue; }
+		if (c == '"' || c == "'") { quote = c; cur += c; continue; }
+		if (c == '{' || c == '[') depth++;
+		if (c == '}' || c == ']') depth--;
+		if (c == sep && depth == 0) { push(out, cur); cur = ''; continue; }
+		cur += c;
+	}
+	if (trim(cur)) push(out, cur);
+	return out;
+}
+function parse_flow_map(s) {
+	// {k: v, k2: {..}, k3: [..]} -> flat object, nested as k2.sub
+	let o = {};
+	s = trim(s);
+	if (substr(s,0,1) == '{') s = substr(s, 1, length(s) - 2);
+	for (let part in split_top(s, ',')) {
+		let ci = index(part, ':');
+		if (ci < 0) continue;
+		let k = yaml_scalar(substr(part, 0, ci));
+		let v = trim(substr(part, ci + 1));
+		if (substr(v,0,1) == '{') {
+			let sub = parse_flow_map(v);
+			for (let sk in keys(sub)) o[k + '.' + sk] = sub[sk];
+		} else o[k] = yaml_scalar(v);
+	}
+	return o;
+}
+function clash_to_outbound(p) {
+	let t = p.type, server = p.server, port = int(p.port || 0);
+	if (!t || !server || !port) return null;
+	let o = { server, server_port: port, _name: p.name || server };
+	let tls = null;
+	if (p.tls == 'true' || p['reality-opts.public-key'] ||
+	    t == 'trojan' || t == 'hysteria2' || t == 'tuic') {
+		tls = { enabled: true,
+			server_name: p.servername || p.sni || server };
+		if (p['skip-cert-verify'] == 'true') tls.insecure = true;
+		if (p['client-fingerprint'])
+			tls.utls = { enabled: true, fingerprint: p['client-fingerprint'] };
+		if (p['reality-opts.public-key'])
+			tls.reality = { enabled: true,
+				public_key: p['reality-opts.public-key'],
+				short_id: p['reality-opts.short-id'] || '' };
+	}
+	let transport = null;
+	if (p.network == 'ws')
+		transport = { type: 'ws', path: p['ws-opts.path'] || '/',
+			headers: p['ws-opts.headers.Host'] ? { Host: p['ws-opts.headers.Host'] } : null };
+	else if (p.network == 'grpc')
+		transport = { type: 'grpc',
+			service_name: p['grpc-opts.grpc-service-name'] || '' };
+	else if (p.network == 'h2' || p.network == 'http')
+		transport = { type: 'http', path: p['h2-opts.path'] || '/' };
+	if (t == 'ss') {
+		o.type = 'shadowsocks';
+		o.method = p.cipher || 'aes-128-gcm';
+		o.password = p.password || '';
+		if (p.plugin) {
+			o.plugin = (p.plugin == 'obfs') ? 'obfs-local' : p.plugin;
+			let opts = [];
+			for (let k in keys(p))
+				if (index(k, 'plugin-opts.') == 0)
+					push(opts, substr(k, 12) + '=' + p[k]);
+			if (length(opts)) o.plugin_opts = join(';', opts);
+		}
+	} else if (t == 'vless') {
+		o.type = 'vless'; o.uuid = p.uuid || '';
+		if (p.flow) o.flow = p.flow;
+		if (tls) o.tls = tls;
+		if (transport) o.transport = transport;
+	} else if (t == 'vmess') {
+		o.type = 'vmess'; o.uuid = p.uuid || '';
+		o.alter_id = int(p.alterId || 0);
+		o.security = p.cipher || 'auto';
+		if (tls) o.tls = tls;
+		if (transport) o.transport = transport;
+	} else if (t == 'trojan') {
+		o.type = 'trojan'; o.password = p.password || '';
+		o.tls = tls || { enabled: true, server_name: p.sni || server };
+		if (transport) o.transport = transport;
+	} else if (t == 'hysteria2') {
+		o.type = 'hysteria2'; o.password = p.password || '';
+		o.tls = tls || { enabled: true, server_name: p.sni || server };
+		if (p.obfs) o.obfs = { type: p.obfs, password: p['obfs-password'] || '' };
+	} else if (t == 'tuic') {
+		o.type = 'tuic'; o.uuid = p.uuid || ''; o.password = p.password || '';
+		o.tls = tls;
+		if (p['congestion-controller']) o.congestion_control = p['congestion-controller'];
+		if (p['udp-relay-mode']) o.udp_relay_mode = p['udp-relay-mode'];
+	} else if (t == 'snell') {
+		o.type = 'snell'; o.psk = p.psk || '';
+		o.version = int(p.version || 4);
+		if (p['obfs-opts.mode'])
+			o.obfs_mode = p['obfs-opts.mode'];
+		if (p['obfs-opts.host'])
+			o.obfs_host = p['obfs-opts.host'];
+	} else return null;
+	return o;
+}
+function parse_clash_yaml(body) {
+	let inline = match(body, /(^|\n)proxies:[ \t]*(\[.*\])[ \t]*(\n|$)/);
+	if (inline) {
+		let out = [], inner = substr(inline[2], 1, length(inline[2]) - 2);
+		for (let part in split_top(inner, ',')) {
+			let o = clash_to_outbound(parse_flow_map(trim(part)));
+			if (o) push(out, o);
+		}
+		return out;
+	}
+	let lines = split(body, /\r?\n/), in_proxies = false, entries = [], cur = null;
+	for (let line in lines) {
+		if (match(line, /^proxies:[ \t]*$/)) { in_proxies = true; continue; }
+		if (!in_proxies) continue;
+		if (match(line, /^[A-Za-z][^:]*:/)) break;
+		let m = match(line, /^[ \t]*-[ \t]+(.*)$/);
+		if (m) {
+			if (cur) push(entries, cur);
+			let rest = trim(m[1]);
+			cur = (substr(rest,0,1) == '{') ? parse_flow_map(rest) : {};
+			if (substr(rest,0,1) != '{' && index(rest, ':') > 0) {
+				let ci = index(rest, ':');
+				cur[yaml_scalar(substr(rest,0,ci))] = yaml_scalar(substr(rest,ci+1));
+			}
+			cur._flow = (substr(rest,0,1) == '{');
+			continue;
+		}
+		if (!cur || cur._flow) continue;
+		m = match(line, /^[ \t]+([^:]+):[ \t]*(.*)$/);
+		if (!m) continue;
+		let indent = length(line) - length(replace(line, /^[ \t]+/, ''));
+		let k = yaml_scalar(m[1]), v = trim(m[2]);
+		if (v == '') { cur._parent = k; cur._parent_indent = indent; continue; }
+		if (cur._parent && indent > (cur._parent_indent || 0)) k = cur._parent + '.' + k;
+		else cur._parent = null;
+		if (substr(v,0,1) == '{') {
+			let sub = parse_flow_map(v);
+			for (let sk in keys(sub)) cur[k + '.' + sk] = sub[sk];
+		} else cur[k] = yaml_scalar(v);
+	}
+	if (cur) push(entries, cur);
+	let out = [];
+	for (let p in entries) {
+		let o = clash_to_outbound(p);
+		if (o) push(out, o);
+	}
+	return out;
+}
+
 export function parse_subscription(body) {
 	body = body || '';
 	if (substr(body, 0, 3) == chr(0xef) + chr(0xbb) + chr(0xbf))
@@ -160,6 +320,8 @@ export function parse_subscription(body) {
 	if (substr(body, 0, 1) == '{' || substr(body, 0, 1) == '[') {
 		try { return outbounds_from_json(json(body)); } catch (e) { return []; }
 	}
+	if (match(body, /(^|\n)proxies:[ \t]*(\n|\[)/))
+		return parse_clash_yaml(body);
 	let text = body;
 	if (!match(body, /:\/\//)) {
 		text = trim(b64d(body));

@@ -117,6 +117,7 @@ call)
 		json_add_boolean transparent "$transparent"
 		json_add_string pid "$pid"
 		json_add_string core_version "$ver"
+		json_add_string core_arch "$(uci -q get singbox-lite.resource.core_arch)"
 		json_add_string geo_version "$geover"
 		json_add_string current_node "$current"
 		json_dump

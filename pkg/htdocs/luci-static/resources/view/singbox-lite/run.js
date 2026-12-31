@@ -26,7 +26,9 @@ function applyTab() {
 			'body[data-sbl-run-tab="dns"] .sbl-pane[data-sbl-pane="dns"]{display:block!important}' +
 			// "自定义" option is gray in the open dropdown list only;
 			// the closed select keeps the normal text color.
-			'select option[value="custom"]{color:#999}');
+			'select option[value="custom"]{color:#999}' +
+			// Rule/DNS lists: manual drag order only, no header-click sort.
+			'.sbl-pane[data-sbl-pane="rule"] th,.sbl-pane[data-sbl-pane="dns"] th{pointer-events:none}');
 		document.head.appendChild(style);
 	}
 }
@@ -183,6 +185,24 @@ return view.extend({
 		o.default = '1'; o.rmempty = false;
 		o.description = _('关闭时，对代理规则命中的站点返回空 AAAA，强制走 IPv4');
 
+		o = s.option(form.ListValue, 'default_dns', _('默认 DNS'));
+		o.value('223.5.5.5', '223.5.5.5（阿里）');
+		o.value('119.29.29.29', '119.29.29.29（腾讯）');
+		o.value('wan', _('路由器默认（WAN 获取）'));
+		o.value('8.8.8.8', '8.8.8.8（Google）');
+		o.value('custom', _('自定义'));
+		o.default = '223.5.5.5';
+		o.description = _('未命中 DNS 规则的查询使用；默认直连流量配国内 DNS，代理域名请在 DNS 标签单独设规则');
+		o = s.option(form.Value, 'default_dns_custom', _('自定义默认 DNS'));
+		o.depends('default_dns', 'custom');
+		o.placeholder = _('如 180.184.1.1、https://example.com/dns-query、tls://8.8.8.8');
+		o = s.option(form.ListValue, 'default_dns_via', _('默认 DNS 经由'));
+		o.value('follow', _('跟随模式（自动直连/全局代理）'));
+		o.value('direct', _('直连'));
+		o.value('proxy', _('代理（自动池）'));
+		nodes.forEach(function(n) { o.value('node:' + n.tag, _('节点：') + n.name); });
+		o.default = 'follow';
+
 		o = s.option(form.ListValue, 'domain_strategy', _('优先选择'));
 		o.value('', _('默认'));
 		o.value('prefer_ipv4', _('优先 IPv4'));
@@ -205,8 +225,9 @@ return view.extend({
 		o.description = _('geosite=域名分类、geoip=IP段分类，名称来自 MetaCubeX/meta-rules-dat 规则库，只填名称如 youtube google、cn，多个空格分隔；域名后缀只填域名如 example.com（匹配本身及全部子域名）。新填的 geosite/geoip 名称需先在「资源管理」更新 geo 下载规则集'); o.modalonly = true;
 		o.rmempty = false;
 		o = s2.option(form.ListValue, 'outbound', _('出口'));
-		o.value('proxy', _('代理'));
+		o.value('proxy', _('代理（自动池）'));
 		o.value('direct', _('直连'));
+		nodes.forEach(function(n) { o.value('node:' + n.tag, _('节点：') + n.name); });
 		o.default = 'proxy';
 
 		// ---- dns pane ----
@@ -228,8 +249,9 @@ return view.extend({
 		o.description = _('如 8.8.8.8、https://example.com/dns-query、tls://8.8.8.8'); o.modalonly = true;
 		o.rmempty = false;
 		o = s3.option(form.ListValue, 'via', _('经由'));
-		o.value('proxy', _('代理'));
+		o.value('proxy', _('代理（自动池）'));
 		o.value('direct', _('直连'));
+		nodes.forEach(function(n) { o.value('node:' + n.tag, _('节点：') + n.name); });
 		o.default = 'proxy';
 		o = s3.option(form.ListValue, 'ua_mode', _('User-Agent'));
 		o.value('chrome', _('默认（Chrome）'));

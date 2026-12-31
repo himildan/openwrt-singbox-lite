@@ -18,6 +18,28 @@ var callAddManual = rpc.declare({ object: 'singbox-lite', method: 'add_manual', 
 var callDeleteManual = rpc.declare({ object: 'singbox-lite', method: 'delete_manual', params: [ 'section', 'index' ], expect: { '': {} } });
 var callClearNodes = rpc.declare({ object: 'singbox-lite', method: 'clear_nodes', expect: { '': {} } });
 
+// Button-side operation status: 获取中... while saving, then a colored
+// result that survives the post-save reload via sessionStorage.
+function opStatus(key) {
+	var el = E('span', { style: 'margin-left:0.8em' }, '');
+	try {
+		var v = sessionStorage.getItem(key);
+		if (v) {
+			sessionStorage.removeItem(key);
+			el.textContent = v === 'ok' ? _('已保存并应用') : _('失败');
+			el.style.color = v === 'ok' ? 'green' : 'red';
+			setTimeout(function() { el.textContent = ''; }, 5000);
+		}
+	} catch (e) {}
+	el.mark = function(state) {
+		if (state === 'busy') { el.textContent = _('获取中...'); el.style.color = ''; }
+		else {
+			try { sessionStorage.setItem(key, state); } catch (e) {}
+		}
+	};
+	return el;
+}
+
 // ping result colour: <500 green, 500-1000 orange, >1000 red, timeout grey
 function showPing(cell, delay) {
 	if (!cell) return;
@@ -298,10 +320,14 @@ return view.extend({
 							if (!urlIn.value.trim()) { err.style.display = ''; return; }
 							ev.target.disabled = true;
 							ev.target.textContent = _('保存中...');
+							subStatus.mark('busy');
 							L.resolveDefault(callSaveSub(sub ? sub.section : '',
 								nameIn.value.trim(), urlIn.value.trim(),
 								wlIn.value.trim()), {})
-								.then(function() { ui.hideModal(); return applyAndReload(); });
+								.then(function(r) {
+									subStatus.mark(r && r.ok === false ? 'fail' : 'ok');
+									ui.hideModal(); return applyAndReload();
+								});
 						} }, _('保存'))
 					])
 				]);
@@ -328,6 +354,7 @@ return view.extend({
 					E('td', { class: 'td', style: 'white-space:nowrap;text-align:right' }, [ editBtn, ' ', delBtn ])
 				]);
 			});
+			var subStatus = opStatus('sbl-sub-status');
 			var addBtn = E('button', {
 				class: 'btn cbi-button cbi-button-add',
 				click: function(ev) { ev.preventDefault(); openSubModal(null); }
@@ -343,7 +370,7 @@ return view.extend({
 					])
 				].concat(rows.length ? rows : [ E('tr', { class: 'tr' }, [
 					E('td', { class: 'td', colspan: 4 }, _('（暂无订阅）')) ]) ])),
-				E('p', {}, [ addBtn ])
+				E('p', {}, [ addBtn, subStatus ])
 			]);
 		};
 		pane(s, 'subs');
@@ -354,6 +381,7 @@ return view.extend({
 		s.anonymous = true; s.addremove = false;
 		s.render = function() {
 			var reloadSubs = applyAndReload;
+			var manualStatus = opStatus('sbl-manual-status');
 			var rows = manual.map(function(n) {
 				var del = E('button', {
 					class: 'btn cbi-button cbi-button-remove',
@@ -394,6 +422,7 @@ return view.extend({
 								if (!link) { err.style.display = ''; return; }
 								e2.target.disabled = true;
 								e2.target.textContent = _('保存中...');
+								manualStatus.mark('busy');
 								// one call per line: newlines do not survive
 								// the rpcd/jshn transport
 								var chain = Promise.resolve();
@@ -404,7 +433,10 @@ return view.extend({
 										return L.resolveDefault(callAddManual(line), {});
 									});
 								});
-								chain.then(function() { ui.hideModal(); return reloadSubs(); });
+								chain.then(function() {
+								manualStatus.mark('ok');
+								ui.hideModal(); return reloadSubs();
+							});
 							} }, _('保存'))
 						])
 					]);
@@ -423,7 +455,7 @@ return view.extend({
 					])
 				].concat(rows.length ? rows : [ E('tr', { class: 'tr' }, [
 					E('td', { class: 'td', colspan: 5 }, _('（暂无手动节点）')) ]) ])),
-				E('p', {}, [ addBtn ])
+				E('p', {}, [ addBtn, manualStatus ])
 			]);
 		};
 		pane(s, 'subs');

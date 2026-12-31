@@ -15,6 +15,18 @@ var callSetLogDisabled = rpc.declare({ object: 'singbox-lite', method: 'set_log_
 var callBackupData = rpc.declare({ object: 'singbox-lite', method: 'backup_data', expect: { '': {} } });
 var callRestoreData = rpc.declare({ object: 'singbox-lite', method: 'restore_data', params: [ 'data' ], expect: { '': {} } });
 
+// sing-box core log timestamps are hardcoded UTC (+0000); convert to
+// the browser's local time for display.
+function localizeLog(text) {
+	return (text || '').replace(/^\+0000 (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/gm,
+		function(m, y, mo, d, h, mi, sec) {
+			var dt = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +sec));
+			var p2 = function(n) { return (n < 10 ? '0' : '') + n; };
+			return dt.getFullYear() + '-' + p2(dt.getMonth() + 1) + '-' + p2(dt.getDate()) +
+				' ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds());
+		});
+}
+
 // Update button + status text on its right. The backend runs the update
 // asynchronously and records the result in a task state file; poll it
 // every 3s until done/latest/failed or the timeout (then 超时失败).
@@ -37,7 +49,7 @@ function updateButton(label, taskName, fn, map, timeoutMs) {
 				if (pre)
 					L.resolveDefault(callLog(), { log: '' }).then(function(r) {
 						pre.textContent = r.disabled ? _('（日志已禁用）') :
-							(r.log || _('（暂无日志）'));
+							(localizeLog(r.log) || _('（暂无日志）'));
 						pre.scrollTop = pre.scrollHeight;
 					});
 			};
@@ -115,6 +127,9 @@ return view.extend({
 		o = s.option(form.DummyValue, '_core_version', _('sing-box 版本'));
 		o.cfgvalue = function() { return status.core_version || _('未安装'); };
 
+		o = s.option(form.DummyValue, '_core_arch', _('设备架构'));
+		o.cfgvalue = function() { return status.core_arch || _('更新内核时自动识别'); };
+
 		o = s.option(form.Value, 'core_dir', _('内核文件目录'));
 		o.default = '/etc/singbox-lite'; o.rmempty = false;
 
@@ -125,8 +140,16 @@ return view.extend({
 		o.default = '/etc/singbox-lite/geo'; o.rmempty = false;
 
 
-		o = s.option(form.Value, 'update_proxy', _('代理更新地址'));
-		o.description = _('下载内核/geo 时使用的镜像或代理前缀，留空直连，如 https://ghproxy.example.com/');
+		o = s.option(form.ListValue, 'update_proxy_mode', _('代理更新地址'));
+		o.value('', _('直连'));
+		o.value('ghproxy', 'ghproxy.net');
+		o.value('ghproxy2', 'gh-proxy.com');
+		o.value('custom', _('自定义'));
+		o.default = '';
+		o.description = _('下载内核/geo 时使用的镜像前缀，第三方服务失效时换另一个或自定义');
+		o = s.option(form.Value, 'update_proxy', _('自定义代理地址'));
+		o.depends('update_proxy_mode', 'custom');
+		o.placeholder = 'https://ghproxy.example.com/';
 
 		s = m.section(form.TypedSection);
 		s.anonymous = true; s.addremove = false;
@@ -149,7 +172,7 @@ return view.extend({
 							pre.textContent = dis ? _('（日志已禁用）') : _('（暂无日志）');
 						if (!dis) {
 							L.resolveDefault(callLog(), { log: '' }).then(function(r) {
-								if (pre) pre.textContent = r.log || _('（暂无日志）');
+								if (pre) pre.textContent = localizeLog(r.log) || _('（暂无日志）');
 							});
 						}
 					});
@@ -267,7 +290,7 @@ return view.extend({
 				E('pre', {
 					id: 'sbl-log',
 					style: 'max-height:400px;overflow:auto;white-space:pre-wrap;font-size:12px'
-				}, logDisabled ? _('（日志已禁用）') : (logText || _('（暂无日志）')))
+				}, logDisabled ? _('（日志已禁用）') : (localizeLog(logText) || _('（暂无日志）')))
 			]);
 		};
 

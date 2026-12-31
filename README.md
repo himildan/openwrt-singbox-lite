@@ -9,7 +9,7 @@
 - **三种模式**：停用 / 自动模式（仅规则命中走代理）/ 全局（全部走代理）
 - **节点选择**：URLTest 自动选低延迟，可勾选自定义节点组成测速池，也可手动固定节点
 - **订阅管理**：多条订阅、白名单正则过滤、手动节点（分享链接一行一条）、统一自动更新开关与自定义天数间隔
-  - 支持 sing-box JSON、base64、纯分享链接订阅（vless/vmess/ss/trojan/hy2/tuic）
+  - 支持 sing-box JSON、Clash/mihomo YAML、base64、纯分享链接订阅（vless/vmess/ss/trojan/hy2/tuic/snell），自动识别格式；直连拉取失败自动经代理重试
 - **自定义规则**：geosite / geoip / 域名后缀，出口可选代理或直连
 - **自定义 DNS 规则**：每条规则独立 DNS 服务器（UDP/DoT/DoH/QUIC），可经代理或直连；内网域名自动走 dnsmasq
 - **资源管理**：界面内更新 sing-box 内核与 geoip/geosite 规则集，内核/geo 目录可自定义，数据可一键备份/恢复，支持代理/镜像更新地址；已是最新版本会明确提示

@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-singbox-lite
-PKG_VERSION:=0.5.11
+PKG_VERSION:=0.9.4
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0
 PKGARCH:=all
