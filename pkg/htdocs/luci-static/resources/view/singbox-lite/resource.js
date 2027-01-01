@@ -44,7 +44,20 @@ function updateButton(label, taskName, fn, map, timeoutMs) {
 				btn.disabled = false;
 				statusEl.textContent = text;
 				statusEl.style.color = color;
-				// show this run's log lines without a page reload
+				// refresh version displays + log without a page reload
+				L.resolveDefault(callStatus(), {}).then(function(st) {
+					document.querySelectorAll('.cbi-value').forEach(function(row) {
+						var t = row.querySelector('.cbi-value-title');
+						var f = row.querySelector('.cbi-value-field');
+						if (!t || !f) return;
+						if (t.textContent.trim() === _('sing-box 版本'))
+							f.textContent = st.core_version || _('未安装');
+						else if (t.textContent.trim() === _('geoip/geosite 版本'))
+							f.textContent = st.geo_version || _('未下载');
+						else if (t.textContent.trim() === _('设备架构'))
+							f.textContent = st.core_arch || _('更新内核时自动识别');
+					});
+				});
 				var pre = document.getElementById('sbl-log');
 				if (pre)
 					L.resolveDefault(callLog(), { log: '' }).then(function(r) {

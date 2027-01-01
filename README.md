@@ -2,7 +2,7 @@
 
 一款需求简单，可自定义恐龙抗狼学习工具。
 
-为 OpenWrt 路由器定制的极简 LuCI 插件，围绕 [sing-box](https://github.com/SagerNet/sing-box) 内核：只代理规则命中的站点（如 YouTube/Google），其余流量直连，不做大而全的代理面板。
+为 OpenWrt/ImmortalWrt 定制的极简 LuCI 插件，[sing-box](https://github.com/SagerNet/sing-box) 内核（≥1.14.0）：只代理规则站点（如 YouTube/Google），其余直连。不做大而全，只为“小而美”。
 
 ## 功能
 
@@ -12,17 +12,17 @@
   - 支持 sing-box JSON、Clash/mihomo YAML、base64、纯分享链接订阅（vless/vmess/ss/trojan/hy2/tuic/snell），自动识别格式；直连拉取失败自动经代理重试
 - **自定义规则**：geosite / geoip / 域名后缀，出口可选代理或直连
 - **自定义 DNS 规则**：每条规则独立 DNS 服务器（UDP/DoT/DoH/QUIC），可经代理或直连；内网域名自动走 dnsmasq
-- **资源管理**：界面内更新 sing-box 内核与 geoip/geosite 规则集，内核/geo 目录可自定义，数据可一键备份/恢复，支持代理/镜像更新地址；已是最新版本会明确提示
-- **日志**：后端 + 内核日志查看、清除、禁用开关
-- **分片 / TLS 跳过证书验证**：可选，默认关闭
-- **IPv6 支持开关与优先选择**（默认/优先 IPv4/优先 IPv6）
+
+## 截图预览
+
+| 运行设置 | 资源管理 |
+| --- | --- |
+| ![运行设置](docs/run-settings.png) | ![资源管理](docs/resource.png) |
 
 ## 设计取向
 
 - 内核/geo 默认放本机目录（`/etc/singbox-lite`、`/etc/singbox-lite/geo`），装好后可在「资源管理」按需改到 U 盘等路径；内核约 75MB，小闪存设备建议改到 U 盘。运行期文件（配置、缓存、日志）放 tmpfs，不频繁写存储
 - 透明代理用 nftables tproxy（TCP+UDP），只拦截 LAN，WAN 入口（SSH 等）不受影响
-- 分阶段启动 + fail-open：先起内核、探活通过后才开始拦截；探活失败自动停服务，LAN 保持直连，不会断网
-- 后端为 ucode + shell，短暂运行不常驻；界面轮询低频、页面隐藏暂停
 
 ## 安装
 
@@ -90,6 +90,8 @@ tests/      离线解析/去重测试（假数据）
 ## 许可
 
 GPL-3.0
+
+## 备注
 
 - 数据备份/恢复：「资源管理」页「备份数据」一键下载 `singbox-lite_backup_日期-时间.json`（全部设置+节点），「恢复数据」上传该文件即可覆盖恢复并自动重启服务，删光数据后也能完整还原。备份含订阅地址与节点凭据，请妥善保管、不要外传。
   - 回滚：每次恢复覆盖前，后端会先把当前数据另存为 `/etc/singbox-lite/backup-before-restore.json`，只保留最近一次）。恢复错了时，用 WinSCP 等工具把该文件下载下来，再用「恢复数据」上传它，即可回到恢复前的状态。
