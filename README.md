@@ -10,8 +10,8 @@
 - **节点选择**：URLTest 自动选低延迟，可勾选自定义节点组成测速池，也可手动固定节点
 - **订阅管理**：多条订阅、白名单正则过滤、手动节点（分享链接一行一条）、统一自动更新开关与自定义天数间隔
   - 支持 sing-box JSON、Clash/mihomo YAML、base64、纯分享链接订阅（vless/vmess/ss/trojan/hy2/tuic/snell），自动识别格式；直连拉取失败自动经代理重试
-- **自定义规则**：geosite / geoip / 域名后缀，出口可选代理或直连
-- **自定义 DNS 规则**：每条规则独立 DNS 服务器（UDP/DoT/DoH/QUIC），可经代理或直连；内网域名自动走 dnsmasq
+- **自定义规则**：geosite / geoip / 域名，出口可选代理（自动池）/ 直连 / 指定节点
+- **自定义 DNS 规则**：每条规则独立 DNS 服务器（UDP/DoT/DoH/QUIC），经由可选代理（自动池）/ 直连 / 指定节点；内网域名自动走 dnsmasq
 
 ## 截图预览
 
@@ -53,7 +53,7 @@ make package/luci-app-singbox-lite/compile
 # 产物在 bin/packages/<arch>/base/luci-app-singbox-lite-<版本>-r1.apk
 ```
 
-包为架构无关（`PKGARCH:=all`，纯 JS/ucode/shell），内核在界面内按 arm64 musl 版下载；其他架构需自行调整内核下载地址。
+包为架构无关（`PKGARCH:=all`，纯 JS/ucode/shell），内核在界面内按设备架构自动识别下载（arm64/x86_64/armv7/mips 等 musl 版）。
 
 ### 内核二进制对应哪个官方包（以 RAX3000M 为例）
 
@@ -63,7 +63,7 @@ sing-box 内核来自官方 [SagerNet/sing-box](https://github.com/SagerNet/sing
 
 ```
 sing-box-<版本>-linux-arm64-musl.tar.gz
-# 如当前 1.14.11：sing-box-1.14.11-linux-arm64-musl.tar.gz
+# 如 1.14.13：sing-box-1.14.13-linux-arm64-musl.tar.gz
 ```
 
 注意不要选不带 `-musl` 的 `linux-arm64` 包，那是 glibc 版，在 OpenWrt 上跑不起来。界面「资源管理 → 更新 sing-box 内核」自动下载的正是这个 musl 包，解压出其中的 `sing-box` 二进制放到内核目录（默认本机 `/etc/singbox-lite/`，可在「资源管理」修改）。手动放置时也一样：下载对应包、解压、把 `sing-box` 放到内核目录即可。
@@ -94,4 +94,4 @@ GPL-3.0
 ## 备注
 
 - 数据备份/恢复：「资源管理」页「备份数据」一键下载 `singbox-lite_backup_日期-时间.json`（全部设置+节点），「恢复数据」上传该文件即可覆盖恢复并自动重启服务，删光数据后也能完整还原。备份含订阅地址与节点凭据，请妥善保管、不要外传。
-  - 回滚：每次恢复覆盖前，后端会先把当前数据另存为 `/etc/singbox-lite/backup-before-restore.json`，只保留最近一次）。恢复错了时，用 WinSCP 等工具把该文件下载下来，再用「恢复数据」上传它，即可回到恢复前的状态。
+  - 回滚：每次恢复覆盖前，后端会先把当前数据另存为 `/etc/singbox-lite/backup-before-restore.json`，只保留最近一次。恢复错了时，用 WinSCP 等工具把该文件下载下来，再用「恢复数据」上传它，即可回到恢复前的状态。
