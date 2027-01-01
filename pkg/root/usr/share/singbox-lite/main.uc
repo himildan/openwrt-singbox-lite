@@ -593,9 +593,12 @@ function generate() {
 
 	// rules + rule-sets
 	let rule_sets = [], route_rules = [
-		{ action: 'sniff' },
+		{ action: 'sniff', timeout: '300ms' },
 		{ protocol: 'dns', action: 'hijack-dns' },
 		{ ip_is_private: true, outbound: 'direct' },
+		// QUIC over tproxy stalls some mobile apps (Ali系);
+		// reject UDP/443 so clients fall back to TCP at once.
+		{ network: 'udp', port: 443, action: 'reject' },
 	];
 	// Routing ports (HomeProxy-style): only listed destination ports
 	// may use the proxy; everything else goes direct, in auto and
@@ -645,6 +648,9 @@ function generate() {
 		});
 	} catch (e) {}
 	let dns_rules = [
+		// iOS HTTPS/SVCB queries stall 10s+ on some resolvers and
+		// apps wait for them; reject so clients fall back at once.
+		{ query_type: ['HTTPS', 'SVCB'], action: 'reject' },
 		{ domain_suffix: local_suffixes, server: 'local-dns' },
 	], dns_servers = [
 		{ type: 'udp', tag: 'local-dns', server: '127.0.0.1', server_port: 53 },
