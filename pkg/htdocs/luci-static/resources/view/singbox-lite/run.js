@@ -209,6 +209,18 @@ return view.extend({
 		o.value('prefer_ipv6', _('优先 IPv6'));
 		o.default = '';
 
+
+		var typeText = function(section_id) {
+			var v = this.cfgvalue(section_id);
+			return v === 'suffix' ? _('域名') : v;
+		};
+		var outText = function(section_id) {
+			var v = this.cfgvalue(section_id);
+			if (v === 'proxy') return _('代理');
+			if (v === 'direct') return _('直连');
+			if (v && v.indexOf('node:') === 0) return _('节点：') + v.substring(5);
+			return v;
+		};
 		// ---- rule pane ----
 		var s2 = pane(m.section(form.GridSection, 'rule', null), 'rule');
 		s2.addremove = true; s2.anonymous = true; s2.sortable = true;
@@ -219,16 +231,16 @@ return view.extend({
 		o = s2.option(form.ListValue, 'type', _('类型'));
 		o.value('geosite', _('geosite'));
 		o.value('geoip', _('geoip'));
-		o.value('suffix', _('域名后缀'));
-		o.default = 'geosite';
+		o.value('suffix', _('域名'));
+		o.default = 'geosite'; o.textvalue = typeText;
 		o = s2.option(form.Value, 'value', _('值'));
-		o.description = _('geosite=域名分类、geoip=IP段分类，名称来自 MetaCubeX/meta-rules-dat 规则库，只填名称如 youtube google、cn，多个空格分隔；域名后缀只填域名如 example.com（匹配本身及全部子域名）。新填的 geosite/geoip 名称需先在「资源管理」更新 geo 下载规则集'); o.modalonly = true;
+		o.description = _('geosite 是域名分类、geoip 是 IP 段分类，名称来自 MetaCubeX/meta-rules-dat 规则库，只填名称（如 youtube、google、github），多个用空格分隔；域名只填域名（如 example.com，匹配它本身及全部子域名）。新填的 geosite/geoip 名称，需先到「资源管理」更新 geo 下载规则集'); o.modalonly = true;
 		o.rmempty = false;
 		o = s2.option(form.ListValue, 'outbound', _('出口'));
 		o.value('proxy', _('代理（自动池）'));
 		o.value('direct', _('直连'));
 		nodes.forEach(function(n) { o.value('node:' + n.tag, _('节点：') + n.name); });
-		o.default = 'proxy';
+		o.default = 'proxy'; o.textvalue = outText;
 
 		// ---- dns pane ----
 		var s3 = pane(m.section(form.GridSection, 'dns_rule', null), 'dns');
@@ -240,10 +252,10 @@ return view.extend({
 		o = s3.option(form.ListValue, 'type', _('匹配类型'));
 		o.value('geosite', _('geosite'));
 		o.value('geoip', _('geoip'));
-		o.value('suffix', _('域名后缀'));
-		o.default = 'geosite';
+		o.value('suffix', _('域名'));
+		o.default = 'geosite'; o.textvalue = typeText;
 		o = s3.option(form.Value, 'value', _('匹配值'));
-		o.description = _('与规则页相同：geosite/geoip 填名称如 google、cn（空格分隔），域名后缀填 example.com；命中的域名用下方 DNS 服务器解析，与规则页的代理/直连相互独立'); o.modalonly = true;
+		o.description = _('与规则页相同：geosite/geoip 填分类名称（如 google、github，多个用空格分隔），域名填域名（如 example.com）；命中的域名用下方 DNS 服务器解析，与规则页的代理/直连相互独立'); o.modalonly = true;
 		o.rmempty = false;
 		o = s3.option(form.Value, 'server', _('DNS 服务器'));
 		o.description = _('如 8.8.8.8、https://example.com/dns-query、tls://8.8.8.8'); o.modalonly = true;
@@ -252,7 +264,7 @@ return view.extend({
 		o.value('proxy', _('代理（自动池）'));
 		o.value('direct', _('直连'));
 		nodes.forEach(function(n) { o.value('node:' + n.tag, _('节点：') + n.name); });
-		o.default = 'proxy';
+		o.default = 'proxy'; o.textvalue = outText;
 		o = s3.option(form.ListValue, 'ua_mode', _('User-Agent'));
 		o.value('chrome', _('默认（Chrome）'));
 		o.value('edge', 'Edge');

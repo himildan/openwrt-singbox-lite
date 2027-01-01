@@ -158,6 +158,13 @@ return view.extend({
 			return tabBar([ [ 'nodes', _('节点') ], [ 'subs', _('订阅') ] ]);
 		};
 
+
+		// leading flag emoji in its own color span
+		var nameCell = function(name) {
+			var m = String(name).match(/^([\u{1F1E6}-\u{1F1FF}]{2}|[A-Z]{2})\s*(.*)$/u);
+			if (!m) return trunc(name, 28);
+			return E('span', {}, [ E('span', { style: 'color:#e67e22;font-weight:bold' }, m[1]), ' ', trunc(m[2], 24) ]);
+		};
 		// node list (custom table)
 		s = m.section(form.TypedSection);
 		s.anonymous = true; s.addremove = false;
@@ -223,7 +230,7 @@ return view.extend({
 					}
 				}, '⠿');
 				return E('tr', { class: 'tr', 'data-tag': n.tag				}, [
-					E('td', { class: 'td', style: 'white-space:nowrap;overflow:hidden;max-width:220px', title: n.name }, [ handle, trunc(n.name, 28) ]),
+					E('td', { class: 'td', style: 'white-space:nowrap;overflow:hidden;max-width:220px', title: n.name }, [ handle, nameCell(n.name) ]),
 					E('td', { class: 'td', style: 'white-space:nowrap' }, n.type),
 					E('td', { class: 'td', style: 'white-space:nowrap;overflow:hidden;max-width:200px', title: n.server }, trunc(n.server, 26)),
 					E('td', { class: 'td' }, String(n.port || '')),
@@ -298,7 +305,7 @@ return view.extend({
 		s.render = function() {
 			var openSubModal = function(sub) {
 				var nameIn = E('input', { class: 'cbi-input-text', style: 'width:100%', value: sub ? sub.name : '', placeholder: _('名称') });
-				var urlIn = E('input', { class: 'cbi-input-text', type: 'text', autocomplete: 'off', style: 'width:100%;-webkit-text-security:disc', value: sub ? sub.url : '', placeholder: _('订阅地址') });
+				var urlIn = E('input', { class: 'cbi-input-text', type: 'text', autocomplete: 'off', style: 'width:100%', value: sub ? sub.url : '', placeholder: _('订阅地址') });
 				var wlIn = E('input', { class: 'cbi-input-text', style: 'width:100%', value: sub ? sub.whitelist : '', placeholder: _('过滤节点（白名单正则，留空不启用）') });
 				var err = E('p', { style: 'color:red;display:none' }, _('订阅地址不能为空'));
 				var field = function(label, input) {
@@ -398,7 +405,7 @@ return view.extend({
 					E('td', { class: 'td' }, n.type),
 					E('td', { class: 'td' }, n.server),
 					E('td', { class: 'td' }, String(n.port || '')),
-					E('td', { class: 'td' }, [ del ])
+					E('td', { class: 'td', style: 'text-align:right' }, [ del ])
 				]);
 			});
 			var addBtn = E('button', {

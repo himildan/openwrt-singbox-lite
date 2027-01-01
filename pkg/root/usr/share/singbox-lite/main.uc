@@ -475,7 +475,7 @@ function dns_server(spec, detour, ua) {
 		let srv = { type: 'https', server: hp[0], path: m[2] || '/dns-query' }; if (detour && detour != 'direct') srv.detour = detour;
 		// Resolve the DoH hostname itself over IPv4: some DoH hosts
 		// (EdgeOne) reject proxied IPv6 ingress with HTTP 567.
-		if (!match(hp[0], /^[0-9.]+$/) && index(hp[0], ':') < 0) srv.domain_strategy = 'prefer_ipv4';
+		if (!match(hp[0], /^[0-9.]+$/) && index(hp[0], ':') < 0) srv.domain_resolver = { server: 'bootstrap-dns', strategy: 'prefer_ipv4' };
 		// Browser UA: some DoH frontends (EdgeOne) 567 non-browser clients.
 		srv.headers = { 'User-Agent': ua || UA_PRESETS.chrome };
 		if (hp[1]) srv.server_port = hp[1];
@@ -487,7 +487,7 @@ function dns_server(spec, detour, ua) {
 	if (m) {
 		let hp = split_host_port(m[2]);
 		let srv = { type: m[1], server: hp[0] }; if (detour && detour != 'direct') srv.detour = detour;
-		if (!match(hp[0], /^[0-9.]+$/) && index(hp[0], ':') < 0) srv.domain_strategy = 'prefer_ipv4';
+		if (!match(hp[0], /^[0-9.]+$/) && index(hp[0], ':') < 0) srv.domain_resolver = { server: 'bootstrap-dns', strategy: 'prefer_ipv4' };
 		if (hp[1]) srv.server_port = hp[1];
 		if (!match(hp[0], /^[0-9.]+$/) && index(hp[0], ':') < 0)
 			srv.tls = { enabled: true, server_name: hp[0] };
